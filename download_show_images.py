@@ -1,5 +1,6 @@
 import os
 import json
+import hashlib
 import requests
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from urllib.parse import urlparse
@@ -16,6 +17,8 @@ DOWNLOAD_DIR = os.path.join(ROOT_DIR, "downloaded-images")
 def webp_filename(url):
     name = os.path.basename(urlparse(url).path)
     base, _ = os.path.splitext(name)
+    if not base or len(base) > 180:
+        base = hashlib.sha256(url.encode("utf-8")).hexdigest()[:32]
     return f"{base}.webp"
 
 def download_and_convert(task):

@@ -5,6 +5,10 @@ import pytz
 import os
 import json
 import re
+import gzip
+import zipfile
+from io import BytesIO
+import xml.etree.ElementTree as ET
 
 # --- CONFIGURATION ---
 CHANNEL_FILE = "channel.txt"
@@ -17,6 +21,12 @@ URL_TEMPLATES = {
     "today":     "https://mi.tv/br/async/channel/{slug}/-180",
     "tomorrow":  "https://mi.tv/br/async/channel/{slug}/amanha/-180"
 }
+
+IPTV_EPG_URL = "https://iptv-epg.org/files/epg-br.xml"
+EPGSHARE_URLS = [
+    "https://epgshare01.online/epgshare01/epg_ripper_BR2.xml.gz",
+    "https://epgshare01.online/epgshare01/epg_ripper_BR1.xml.gz",
+]
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36",
@@ -170,6 +180,183 @@ def save_all_channels_json(data, date_str):
         json.dump(final_json, f, ensure_ascii=False, separators=(',', ':'))
     log(f"Saved master file: {file_path}")
 
+def load_channel_entries(path):
+    """
+    Parses channel.txt lines of the form:
+      slug | iptv_epg_id | epgshare_id
+    or plain `slug` lines. Returns a list of (slug, iptv_epg_id, epgshare_id).
+    """
+    entries = []
+    with open(path, "r", encoding="utf-8") as f:
+        for raw in f:
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            parts = [p.strip() for p in line.split("|")]
+            slug = parts[0]
+            iptv_id = parts[1] if len(parts) > 1 and parts[1] not in ("", "-") else ""
+            epgshare_id = parts[2] if len(parts) > 2 and parts[2] not in ("", "-") else ""
+            entries.append((slug, iptv_id, epgshare_id))
+    return entries
+
+def decompress_if_needed(raw_bytes, source_name):
+    """Decompresses gzip or zip payloads if needed and returns XML bytes."""
+    if raw_bytes[:2] == b"\x1f\x8b" or source_name.endswith(".gz"):
+        return gzip.decompress(raw_bytes)
+    if raw_bytes[:2] == b"PK" or source_name.endswith(".zip"):
+        with zipfile.ZipFile(BytesIO(raw_bytes)) as zf:
+            for name in zf.namelist():
+                if name.endswith(".xml"):
+                    return zf.read(name)
+            return zf.read(zf.namelist()[0])
+    return raw_bytes
+
+def fetch_xmltv_root(url):
+    """Downloads (or reads from EPG_LOCAL_DIR) and parses an XMLTV file."""
+    local_dir = os.environ.get("EPG_LOCAL_DIR", "").strip()
+    filename = os.path.basename(url.split("?")[0])
+    try:
+        if local_dir and os.path.exists(os.path.join(local_dir, filename)):
+            local_path = os.path.join(local_dir, filename)
+            log(f"Loading local XMLTV: {local_path}")
+            with open(local_path, "rb") as f:
+                raw_bytes = f.read()
+        else:
+            log(f"Downloading XMLTV: {url}")
+            response = requests.get(url, headers=HEADERS, timeout=60)
+            response.raise_for_status()
+            raw_bytes = response.content
+
+        xml_bytes = decompress_if_needed(raw_bytes, filename)
+        return ET.fromstring(xml_bytes)
+    except Exception as e:
+        log(f"ERROR loading XMLTV {url}: {e}")
+        return None
+
+def parse_xmltv_timestamp(ts_str):
+    """Parses an XMLTV timestamp (e.g. '20261210064800 +0000') into America/Sao_Paulo."""
+    ts_str = ts_str.strip()
+    try:
+        dt = datetime.datetime.strptime(ts_str, "%Y%m%d%H%M%S %z")
+        return dt.astimezone(TIMEZONE)
+    except ValueError:
+        dt = datetime.datetime.strptime(ts_str[:14], "%Y%m%d%H%M%S")
+        return TIMEZONE.localize(dt)
+
+def build_xmltv_index(root, target_dates):
+    """
+    Indexes an XMLTV ElementTree into:
+      {channel_id: {"channel": display_name, "dates": {date_str: [show_items...]}}}
+    converting all times to America/Sao_Paulo and filtering to target_dates.
+    """
+    if root is None:
+        return {}
+
+    index = {}
+    for ch in root.findall("channel"):
+        cid = ch.attrib.get("id", "").strip()
+        if not cid:
+            continue
+        dn = (ch.findtext("display-name") or "").strip()
+        if dn.startswith("BR - "):
+            dn = dn[5:].strip()
+        index[cid] = {"channel": dn or cid, "dates": {}}
+
+    temp_items = {}
+    for prog in root.findall("programme"):
+        cid = prog.attrib.get("channel", "").strip()
+        if not cid:
+            continue
+        start_raw = prog.attrib.get("start", "")
+        if not start_raw:
+            continue
+        try:
+            start_dt = parse_xmltv_timestamp(start_raw)
+        except Exception:
+            continue
+
+        date_key = start_dt.strftime("%d/%m/%Y")
+        if date_key not in target_dates:
+            continue
+
+        title = (prog.findtext("title") or "").strip()
+        if not title:
+            continue
+
+        item = {
+            "show": title,
+            "start": start_dt.strftime("%H:%M"),
+        }
+
+        icon_el = prog.find("icon")
+        if icon_el is not None:
+            src = (icon_el.attrib.get("src") or "").strip()
+            if src:
+                item["logo"] = src
+
+        categories = [c.text.strip() for c in prog.findall("category") if c.text and c.text.strip()]
+        release_date = (prog.findtext("date") or "").strip()
+        cat_parts = []
+        if categories:
+            cat_parts.append(" / ".join(dict.fromkeys(categories)))
+        if release_date:
+            cat_parts.append(release_date)
+        if cat_parts:
+            item["category"] = " / ".join(cat_parts)
+
+        desc_raw = prog.findtext("desc") or ""
+        desc = " ".join(desc_raw.split())
+        if desc:
+            item["episode"] = desc
+
+        stop_raw = prog.attrib.get("stop", "")
+        if stop_raw:
+            try:
+                stop_dt = parse_xmltv_timestamp(stop_raw)
+                item["end"] = stop_dt.strftime("%H:%M")
+            except Exception:
+                pass
+
+        temp_items.setdefault(cid, {}).setdefault(date_key, []).append((start_dt, item))
+
+    for cid, by_date in temp_items.items():
+        if cid not in index:
+            index[cid] = {"channel": cid, "dates": {}}
+        for date_key, pairs in by_date.items():
+            pairs.sort(key=lambda x: x[0])
+            items = [it for _, it in pairs]
+            for i in range(len(items) - 1):
+                if "end" not in items[i]:
+                    items[i]["end"] = items[i + 1]["start"]
+            index[cid]["dates"][date_key] = items
+
+    return index
+
+def scrape_mitv_channel(slug):
+    """Original mi.tv scraper logic (unchanged)."""
+    soup_yest = get_soup(URL_TEMPLATES["yesterday"].format(slug=slug))
+    soup_today = get_soup(URL_TEMPLATES["today"].format(slug=slug))
+    soup_tom = get_soup(URL_TEMPLATES["tomorrow"].format(slug=slug))
+
+    name_y, list_y = parse_page(soup_yest)
+    name_t, list_t = parse_page(soup_today)
+    name_tm, list_tm = parse_page(soup_tom)
+
+    channel_name = name_t if name_t != "Unknown" else slug
+
+    _, yest_post_midnight = split_schedule_at_midnight(list_y)
+    today_day_part, today_post_midnight = split_schedule_at_midnight(list_t)
+    tom_day_part, _ = split_schedule_at_midnight(list_tm)
+
+    full_today_schedule = yest_post_midnight + today_day_part
+    full_tomorrow_schedule = today_post_midnight + tom_day_part
+
+    first_show_tm = full_tomorrow_schedule[0] if full_tomorrow_schedule else None
+    full_today_schedule = calculate_end_times(full_today_schedule, first_show_tm)
+    full_tomorrow_schedule = calculate_end_times(full_tomorrow_schedule, None)
+
+    return channel_name, full_today_schedule, full_tomorrow_schedule
+
 # --- MAIN EXECUTION ---
 def main():
     with open(LOG_FILE, "w") as f:
@@ -179,41 +366,66 @@ def main():
         log(f"Error: {CHANNEL_FILE} not found.")
         return
 
-    with open(CHANNEL_FILE, "r") as f:
-        channels = [line.strip() for line in f if line.strip()]
+    channel_entries = load_channel_entries(CHANNEL_FILE)
 
     today_dt = datetime.datetime.now(TIMEZONE)
     tomorrow_dt = today_dt + datetime.timedelta(days=1)
     
     date_str_today = today_dt.strftime("%d/%m/%Y")
     date_str_tomorrow = tomorrow_dt.strftime("%d/%m/%Y")
+    target_dates = {date_str_today, date_str_tomorrow}
+
+    # Preload XMLTV sources (Source 1: iptv-epg, Source 3: epgshare BR2 & BR1)
+    iptv_epg_index = build_xmltv_index(fetch_xmltv_root(IPTV_EPG_URL), target_dates)
+    epgshare_indexes = [
+        build_xmltv_index(fetch_xmltv_root(url), target_dates)
+        for url in EPGSHARE_URLS
+    ]
 
     # Master dictionary to hold all 'today' schedules
     all_channels_today = {}
 
-    for slug in channels:
+    for slug, iptv_id, epgshare_id in channel_entries:
         log(f"Processing channel: {slug}")
-        
-        soup_yest = get_soup(URL_TEMPLATES["yesterday"].format(slug=slug))
-        soup_today = get_soup(URL_TEMPLATES["today"].format(slug=slug))
-        soup_tom = get_soup(URL_TEMPLATES["tomorrow"].format(slug=slug))
 
-        name_y, list_y = parse_page(soup_yest)
-        name_t, list_t = parse_page(soup_today)
-        name_tm, list_tm = parse_page(soup_tom)
+        channel_name = slug
+        full_today_schedule = []
+        full_tomorrow_schedule = []
+        source_used = None
 
-        channel_name = name_t if name_t != "Unknown" else slug
+        # Priority 1: iptv-epg.org
+        if iptv_id and iptv_id in iptv_epg_index:
+            entry = iptv_epg_index[iptv_id]
+            t_list = entry["dates"].get(date_str_today, [])
+            tm_list = entry["dates"].get(date_str_tomorrow, [])
+            if t_list or tm_list:
+                channel_name = entry["channel"]
+                full_today_schedule = t_list
+                full_tomorrow_schedule = tm_list
+                source_used = f"iptv-epg ({iptv_id})"
 
-        _, yest_post_midnight = split_schedule_at_midnight(list_y)
-        today_day_part, today_post_midnight = split_schedule_at_midnight(list_t)
-        tom_day_part, _ = split_schedule_at_midnight(list_tm)
+        # Priority 2: Original mi.tv source (unchanged time logic)
+        if not source_used:
+            channel_name, full_today_schedule, full_tomorrow_schedule = scrape_mitv_channel(slug)
+            if full_today_schedule or full_tomorrow_schedule:
+                source_used = "mi.tv"
 
-        full_today_schedule = yest_post_midnight + today_day_part
-        full_tomorrow_schedule = today_post_midnight + tom_day_part
+        # Priority 3: epgshare01.online (BR2 & BR1)
+        if not source_used and epgshare_id:
+            for idx, es_index in enumerate(epgshare_indexes):
+                if epgshare_id in es_index:
+                    entry = es_index[epgshare_id]
+                    t_list = entry["dates"].get(date_str_today, [])
+                    tm_list = entry["dates"].get(date_str_tomorrow, [])
+                    if t_list or tm_list:
+                        channel_name = entry["channel"]
+                        full_today_schedule = t_list
+                        full_tomorrow_schedule = tm_list
+                        source_used = f"epgshare[{idx + 1}] ({epgshare_id})"
+                        break
 
-        first_show_tm = full_tomorrow_schedule[0] if full_tomorrow_schedule else None
-        full_today_schedule = calculate_end_times(full_today_schedule, first_show_tm)
-        full_tomorrow_schedule = calculate_end_times(full_tomorrow_schedule, None)
+        if source_used:
+            log(f"  -> Source used for {slug}: {source_used} (today={len(full_today_schedule)}, tomorrow={len(full_tomorrow_schedule)})")
 
         # 1. Populate the master dictionary for the 'all-channel.json' file (Today only)
         if full_today_schedule:

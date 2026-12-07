@@ -1,0 +1,68 @@
+name: EPG Scrape, Images, Upload to VPS & Purge Cache
+
+on:
+  schedule:
+    # Runs at 06:00 AM Sao Paulo time (09:00 UTC)
+    - cron: '0 9 * * *'
+  workflow_dispatch:
+
+jobs:
+  epg-pipeline:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          pip install -r requirements.txt
+
+      - name: Restore cached show images
+        uses: actions/cache@v4
+        with:
+          path: downloaded-images
+          key: downloaded-images-${{ github.run_id }}
+          restore-keys: |
+            downloaded-images-
+
+      - name: Run EPG scraper
+        run: |
+          python epg_scraper.py
+
+      - name: Run image downloader
+        run: |
+          python download_show_images.py
+
+      - name: Zip schedule and downloaded-images
+        run: |
+          zip -r -q epg-data.zip schedule downloaded-images
+
+      - name: Upload and extract data to VPS
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_PORT: ${{ secrets.VPS_PORT }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/vps_key
+          chmod 600 ~/.ssh/vps_key
+          PORT="${VPS_PORT:-22}"
+          ssh -i ~/.ssh/vps_key -p "$PORT" -o StrictHostKeyChecking=no "${VPS_USER}@${VPS_HOST}" "mkdir -p /data"
+          scp -i ~/.ssh/vps_key -P "$PORT" -o StrictHostKeyChecking=no epg-data.zip "${VPS_USER}@${VPS_HOST}:/data/epg-data.zip"
+          ssh -i ~/.ssh/vps_key -p "$PORT" -o StrictHostKeyChecking=no "${VPS_USER}@${VPS_HOST}" \
+            "unzip -oq /data/epg-data.zip -d /data && rm -f /data/epg-data.zip && chmod -R a+rX /data/schedule /data/downloaded-images"
+          rm -f ~/.ssh/vps_key epg-data.zip
+
+      - name: Purge Cloudflare Cache
+        run: |
+          curl -fsS -X POST "https://api.cloudflare.com/client/v4/zones/${{ secrets.CF_ZONE_ID }}/purge_cache" \
+            -H "Authorization: Bearer ${{ secrets.CF_API_TOKEN }}" \
+            -H "Content-Type: application/json" \
+            --data '{"purge_everything":true}'

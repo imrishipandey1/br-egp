@@ -1,68 +1,69 @@
-tv-senado
-tv-camara
-tv-escola
-history-channel
-rit
-multishow
-fox-sports
-h2
-food-network
-discovery-kids
-national-geographic
-discovery-turbo
-tv-cabo-branco
-hgtv
-tv-aratu
-gloob
-gnt
-boomerang
-tv-jangadeiro
-tooncast
-amc-brasil
-telecine-action
-telecine-premium
-hbo-family
-a-e
-tcm
-discovery-theater-hd
-telecine-pipoca
-discovery-home-health
-lifetime-hd
-play-tv
-cnn-brasil
-animal-planet
-canal-brasil
-cnn
-e
-discovery-science
-discovery
-espn
-gazeta-hd
-futura
-hbo
-hbo-2
-rede-globo
-globo-news
-mtv-brasil
-max-up
-max-prime
-max
-hbo-signature
-film-arts
-zoomoo-hd
-space
-record
-sbt
-band
-rede-tv
-sportv
-cinemax
-Cultura
-telejornal
-universal
-disney
-cartoon
-eurochannel
-sportv2
-cnt
-gloobinho
+# Format: mi_tv_slug | iptv_epg_id | epgshare_id
+tv-senado | TVSenado.br | TV.Senado.br
+tv-camara | TVCamara.br | São.Paulo/SP..TV.Câmara.br
+tv-escola | - | TV.Escola.br
+history-channel | HistoryChannel.br | History.Channel.br
+rit | RITtv.br | São.Paulo/SP..RIT.TV.br
+multishow | Multishow.br | Multishow.br
+fox-sports | - | -
+h2 | History2.br | São.Paulo/SP..History.2.HD.br
+food-network | FoodNetwork.br | São.Paulo/SP..Food.Network.br
+discovery-kids | DiscoveryKids.br | Discovery.Kids.br
+national-geographic | NationalGeographic.br | São.Paulo/SP..National.Geographic.br
+discovery-turbo | DiscoveryTurbo.br | Discovery.Turbo.br
+tv-cabo-branco | TVCaboBranco.br | -
+hgtv | HGTV.br | São.Paulo/SP..HGTV.br
+tv-aratu | - | -
+gloob | Gloob.br | Gloob.br
+gnt | GNT.br | GNT.br
+boomerang | Cartoonito.br | São.Paulo/SP..cartoonito.br
+tv-jangadeiro | - | -
+tooncast | Tooncast.br | Tooncast.br
+amc-brasil | AMC.br | AMC.br
+telecine-action | TelecineAction.br | Telecine.Action.br
+telecine-premium | TelecinePremium.br | Telecine.Premium.br
+hbo-family | HBOFamily.br | HBO.Family.br
+a-e | AandE.br | A&E.br
+tcm | TCM.br | TCM.-.Turner.Classic.br
+discovery-theater-hd | DiscoveryTheater.br | Discovery.HD.Theater.br
+telecine-pipoca | TelecinePipoca.br | Telecine.Pipoca.br
+discovery-home-health | DiscoveryHomeandHealth.br | Discovery.Home.&.Health.br
+lifetime-hd | Lifetime.br | Lifetime.br
+play-tv | - | São.Paulo/SP..Play.TV.br
+cnn-brasil | CNNBrasil.br | São.Paulo/SP..CNN.Brasil.br
+animal-planet | AnimalPlanet.br | Animal.Planet.br
+canal-brasil | CanalBrasil.br | Canal.Brasil.br
+cnn | CNN.br | CNN.International.br
+e | E.br | E!.Entertainment.Television.br
+discovery-science | DiscoveryScience.br | Discovery.Science.br
+discovery | DiscoveryChannel.br | Discovery.Channel.br
+espn | ESPN.br | ESPN.br
+gazeta-hd | TVGazeta.br | TV.Gazeta.br
+futura | Futura.br | Futura.br
+hbo | HBO.br | HBO.br
+hbo-2 | HBO2.br | HBO.2.br
+rede-globo | GloboBrasil.br | Globo.br
+globo-news | GloboNews.br | Globo.News.br
+mtv-brasil | MTV.br | MTV.br
+max-up | - | -
+max-prime | - | -
+max | - | -
+hbo-signature | HBOSignature.br | HBO.Signature.br
+film-arts | filmandarts.br | Film.&.Arts.br
+zoomoo-hd | ZooMoo.br | São.Paulo/SP..ZooMoo.HD.br
+space | Space.br | SPACE.br
+record | RecordTVBrasil.br | Record.TV.br
+sbt | SBTBrasil.br | SBT.br
+band | BandBrasil.br | Band.br
+rede-tv | RedeTV.br | Rede.TV.br
+sportv | SporTV.br | SporTV.br
+cinemax | Cinemax.br | Cinemax.br
+Cultura | Cultura.br | TV.Cultura.br
+telejornal | - | -
+universal | Universal.br | Universal.Channel.br
+disney | DisneyChannel.br | São.Paulo/SP..Disney.Channel.br
+cartoon | CartoonNetwork.br | Cartoon.Network.br
+eurochannel | - | Eurochannel.br
+sportv2 | SporTV2.br | SporTV.2.br
+cnt | CNT.br | -
+gloobinho | Gloobinho.br | São.Paulo/SP..Gloobinho.br
