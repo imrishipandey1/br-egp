@@ -243,6 +243,53 @@ def parse_xmltv_timestamp(ts_str):
         dt = datetime.datetime.strptime(ts_str[:14], "%Y%m%d%H%M%S")
         return TIMEZONE.localize(dt)
 
+def clean_show_desc(desc_raw, ep_no=""):
+    """Normalizes whitespace and strips leading episode prefix like 'S3 E16 — ' from desc."""
+    desc = " ".join((desc_raw or "").split())
+    if not desc:
+        return ""
+    if ep_no:
+        esc = re.escape(ep_no.strip())
+        desc = re.sub(rf"^{esc}\s*[—–\-:]\s*", "", desc)
+    desc = re.sub(r"^(?:S\d+\s*E\d+|E\d+)\s*[—–\-:]\s*", "", desc)
+    return desc.strip()
+
+def normalize_title(title):
+    """Normalizes a show title for cross-source matching."""
+    return " ".join((title or "").lower().split())
+
+def merge_xmltv_schedules(primary_list, secondary_list):
+    """
+    Enriches primary (iptv-epg) programme items with missing fields
+    (show_category, logo, show_desc, ep_no, category) from secondary (epgshare).
+    """
+    if not primary_list or not secondary_list:
+        return primary_list
+
+    by_start = {}
+    by_title = {}
+    for sec in secondary_list:
+        by_start.setdefault(sec.get("start", ""), sec)
+        nt = normalize_title(sec.get("show", ""))
+        if nt and nt not in by_title:
+            by_title[nt] = sec
+
+    merged = []
+    for item in primary_list:
+        new_item = dict(item)
+        match = by_start.get(new_item.get("start", ""))
+        if not match or normalize_title(match.get("show", "")) != normalize_title(new_item.get("show", "")):
+            title_match = by_title.get(normalize_title(new_item.get("show", "")))
+            if title_match:
+                match = title_match
+
+        if match:
+            for field in ("show_category", "logo", "show_desc", "ep_no", "category"):
+                if not new_item.get(field) and match.get(field):
+                    new_item[field] = match[field]
+        merged.append(new_item)
+    return merged
+
 def build_xmltv_index(root, target_dates):
     """
     Indexes an XMLTV ElementTree into:
@@ -294,20 +341,28 @@ def build_xmltv_index(root, target_dates):
             if src:
                 item["logo"] = src
 
-        categories = [c.text.strip() for c in prog.findall("category") if c.text and c.text.strip()]
+        categories = list(dict.fromkeys(
+            c.text.strip() for c in prog.findall("category") if c.text and c.text.strip()
+        ))
+        if categories:
+            item["show_category"] = "/".join(categories)
+
         release_date = (prog.findtext("date") or "").strip()
         cat_parts = []
         if categories:
-            cat_parts.append(" / ".join(dict.fromkeys(categories)))
+            cat_parts.append(" / ".join(categories))
         if release_date:
             cat_parts.append(release_date)
         if cat_parts:
             item["category"] = " / ".join(cat_parts)
 
-        desc_raw = prog.findtext("desc") or ""
-        desc = " ".join(desc_raw.split())
-        if desc:
-            item["episode"] = desc
+        ep_no = (prog.findtext("episode-num") or "").strip()
+        if ep_no:
+            item["ep_no"] = ep_no
+
+        show_desc = clean_show_desc(prog.findtext("desc") or "", ep_no)
+        if show_desc:
+            item["show_desc"] = show_desc
 
         stop_raw = prog.attrib.get("stop", "")
         if stop_raw:
@@ -393,16 +448,33 @@ def main():
         full_tomorrow_schedule = []
         source_used = None
 
-        # Priority 1: iptv-epg.org
+        # Helper to look up epgshare entry across BR2 & BR1
+        epgshare_entry = None
+        epgshare_label = None
+        if epgshare_id:
+            for idx, es_index in enumerate(epgshare_indexes):
+                if epgshare_id in es_index:
+                    es_cand = es_index[epgshare_id]
+                    if es_cand["dates"].get(date_str_today) or es_cand["dates"].get(date_str_tomorrow):
+                        epgshare_entry = es_cand
+                        epgshare_label = f"epgshare[{idx + 1}] ({epgshare_id})"
+                        break
+
+        # Priority 1: iptv-epg.org (enriched with missing fields from epgshare)
         if iptv_id and iptv_id in iptv_epg_index:
             entry = iptv_epg_index[iptv_id]
             t_list = entry["dates"].get(date_str_today, [])
             tm_list = entry["dates"].get(date_str_tomorrow, [])
             if t_list or tm_list:
                 channel_name = entry["channel"]
+                if epgshare_entry:
+                    t_list = merge_xmltv_schedules(t_list, epgshare_entry["dates"].get(date_str_today, []))
+                    tm_list = merge_xmltv_schedules(tm_list, epgshare_entry["dates"].get(date_str_tomorrow, []))
+                    source_used = f"iptv-epg ({iptv_id}) + {epgshare_label}"
+                else:
+                    source_used = f"iptv-epg ({iptv_id})"
                 full_today_schedule = t_list
                 full_tomorrow_schedule = tm_list
-                source_used = f"iptv-epg ({iptv_id})"
 
         # Priority 2: Original mi.tv source (unchanged time logic)
         if not source_used:
@@ -411,18 +483,11 @@ def main():
                 source_used = "mi.tv"
 
         # Priority 3: epgshare01.online (BR2 & BR1)
-        if not source_used and epgshare_id:
-            for idx, es_index in enumerate(epgshare_indexes):
-                if epgshare_id in es_index:
-                    entry = es_index[epgshare_id]
-                    t_list = entry["dates"].get(date_str_today, [])
-                    tm_list = entry["dates"].get(date_str_tomorrow, [])
-                    if t_list or tm_list:
-                        channel_name = entry["channel"]
-                        full_today_schedule = t_list
-                        full_tomorrow_schedule = tm_list
-                        source_used = f"epgshare[{idx + 1}] ({epgshare_id})"
-                        break
+        if not source_used and epgshare_entry:
+            channel_name = epgshare_entry["channel"]
+            full_today_schedule = epgshare_entry["dates"].get(date_str_today, [])
+            full_tomorrow_schedule = epgshare_entry["dates"].get(date_str_tomorrow, [])
+            source_used = epgshare_label
 
         if source_used:
             log(f"  -> Source used for {slug}: {source_used} (today={len(full_today_schedule)}, tomorrow={len(full_tomorrow_schedule)})")
