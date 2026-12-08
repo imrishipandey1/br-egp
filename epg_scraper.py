@@ -284,7 +284,7 @@ def merge_xmltv_schedules(primary_list, secondary_list):
                 match = title_match
 
         if match:
-            for field in ("show_category", "logo", "show_desc", "ep_no", "category"):
+            for field in ("show_category", "logo", "show_desc", "ep_no"):
                 if not new_item.get(field) and match.get(field):
                     new_item[field] = match[field]
         merged.append(new_item)
@@ -346,15 +346,6 @@ def build_xmltv_index(root, target_dates):
         ))
         if categories:
             item["show_category"] = "/".join(categories)
-
-        release_date = (prog.findtext("date") or "").strip()
-        cat_parts = []
-        if categories:
-            cat_parts.append(" / ".join(categories))
-        if release_date:
-            cat_parts.append(release_date)
-        if cat_parts:
-            item["category"] = " / ".join(cat_parts)
 
         ep_no = (prog.findtext("episode-num") or "").strip()
         if ep_no:
