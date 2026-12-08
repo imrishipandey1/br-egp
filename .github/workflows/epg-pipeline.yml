@@ -23,13 +23,19 @@ jobs:
         run: |
           pip install -r requirements.txt
 
-      - name: Restore cached show images
-        uses: actions/cache@v4
-        with:
-          path: downloaded-images
-          key: downloaded-images-${{ github.run_id }}
-          restore-keys: |
-            downloaded-images-
+      - name: Download images.db from VPS
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_PORT: ${{ secrets.VPS_PORT }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/vps_key
+          chmod 600 ~/.ssh/vps_key
+          PORT="${VPS_PORT:-22}"
+          scp -i ~/.ssh/vps_key -P "$PORT" -o StrictHostKeyChecking=no "${VPS_USER}@${VPS_HOST}:/data/cdn.programacaotvhoje.com/images.db" ./images.db || true
+          rm -f ~/.ssh/vps_key
 
       - name: Run EPG scraper
         run: |
@@ -39,9 +45,10 @@ jobs:
         run: |
           python download_show_images.py
 
-      - name: Zip schedule and downloaded-images
+      - name: Zip schedule, downloaded-images, and images.db
         run: |
-          zip -r -q epg-data.zip schedule downloaded-images
+          mkdir -p schedule downloaded-images
+          zip -r -q epg-data.zip schedule downloaded-images images.db
 
       - name: Upload and extract data to VPS
         env:
@@ -57,7 +64,7 @@ jobs:
           ssh -i ~/.ssh/vps_key -p "$PORT" -o StrictHostKeyChecking=no "${VPS_USER}@${VPS_HOST}" "mkdir -p /data/cdn.programacaotvhoje.com"
           scp -i ~/.ssh/vps_key -P "$PORT" -o StrictHostKeyChecking=no epg-data.zip "${VPS_USER}@${VPS_HOST}:/data/cdn.programacaotvhoje.com/epg-data.zip"
           ssh -i ~/.ssh/vps_key -p "$PORT" -o StrictHostKeyChecking=no "${VPS_USER}@${VPS_HOST}" \
-            "unzip -oq /data/cdn.programacaotvhoje.com/epg-data.zip -d /data/cdn.programacaotvhoje.com && rm -f /data/cdn.programacaotvhoje.com/epg-data.zip && chmod -R a+rX /data/cdn.programacaotvhoje.com/schedule /data/cdn.programacaotvhoje.com/downloaded-images"
+            "unzip -oq /data/cdn.programacaotvhoje.com/epg-data.zip -d /data/cdn.programacaotvhoje.com && rm -f /data/cdn.programacaotvhoje.com/epg-data.zip && chmod -R a+rX /data/cdn.programacaotvhoje.com/schedule /data/cdn.programacaotvhoje.com/downloaded-images /data/cdn.programacaotvhoje.com/images.db"
           rm -f ~/.ssh/vps_key epg-data.zip
 
       - name: Purge Cloudflare Cache
