@@ -19,8 +19,11 @@ TIMEZONE = pytz.timezone('America/Sao_Paulo')
 URL_TEMPLATES = {
     "yesterday": "https://mi.tv/br/async/channel/{slug}/ontem/-180",
     "today":     "https://mi.tv/br/async/channel/{slug}/-180",
-    "tomorrow":  "https://mi.tv/br/async/channel/{slug}/amanha/-180"
+    "tomorrow":  "https://mi.tv/br/async/channel/{slug}/amanha/-180",
+    "weekday":   "https://mi.tv/br/async/channel/{slug}/{weekday}/-180",
 }
+
+WEEKDAY_SLUGS = ["segunda", "terca", "quarta", "quinta", "sexta", "sabado", "domingo"]
 
 IPTV_EPG_URL = "https://iptv-epg.org/files/epg-br.xml"
 EPGSHARE_URLS = [
@@ -378,30 +381,43 @@ def build_xmltv_index(root, target_dates):
 
     return index
 
-def scrape_mitv_channel(slug):
-    """Original mi.tv scraper logic (unchanged)."""
-    soup_yest = get_soup(URL_TEMPLATES["yesterday"].format(slug=slug))
-    soup_today = get_soup(URL_TEMPLATES["today"].format(slug=slug))
-    soup_tom = get_soup(URL_TEMPLATES["tomorrow"].format(slug=slug))
+def scrape_mitv_week(slug, today_dt):
+    """Original mi.tv scraper logic extended across 7 days (Today through Today+6)."""
+    pages = {}
+    channel_name = slug
 
-    name_y, list_y = parse_page(soup_yest)
-    name_t, list_t = parse_page(soup_today)
-    name_tm, list_tm = parse_page(soup_tom)
+    for offset in range(-1, 7):
+        if offset == -1:
+            url = URL_TEMPLATES["yesterday"].format(slug=slug)
+        elif offset == 0:
+            url = URL_TEMPLATES["today"].format(slug=slug)
+        elif offset == 1:
+            url = URL_TEMPLATES["tomorrow"].format(slug=slug)
+        else:
+            wd = WEEKDAY_SLUGS[(today_dt + datetime.timedelta(days=offset)).weekday()]
+            url = URL_TEMPLATES["weekday"].format(slug=slug, weekday=wd)
 
-    channel_name = name_t if name_t != "Unknown" else slug
+        name, items = parse_page(get_soup(url))
+        if offset == 0 and name and name != "Unknown":
+            channel_name = name
+        day_part, post_midnight = split_schedule_at_midnight(items)
+        pages[offset] = (day_part, post_midnight)
 
-    _, yest_post_midnight = split_schedule_at_midnight(list_y)
-    today_day_part, today_post_midnight = split_schedule_at_midnight(list_t)
-    tom_day_part, _ = split_schedule_at_midnight(list_tm)
+    day_lists = []
+    for d in range(7):
+        prev_post_midnight = pages[d - 1][1]
+        curr_day_part = pages[d][0]
+        day_lists.append(prev_post_midnight + curr_day_part)
 
-    full_today_schedule = yest_post_midnight + today_day_part
-    full_tomorrow_schedule = today_post_midnight + tom_day_part
+    combined = {}
+    for d in range(7):
+        next_first = day_lists[d + 1][0] if (d + 1 < 7 and day_lists[d + 1]) else None
+        resolved = calculate_end_times(day_lists[d], next_first)
+        if resolved:
+            date_str = (today_dt + datetime.timedelta(days=d)).strftime("%d/%m/%Y")
+            combined[date_str] = resolved
 
-    first_show_tm = full_tomorrow_schedule[0] if full_tomorrow_schedule else None
-    full_today_schedule = calculate_end_times(full_today_schedule, first_show_tm)
-    full_tomorrow_schedule = calculate_end_times(full_tomorrow_schedule, None)
-
-    return channel_name, full_today_schedule, full_tomorrow_schedule
+    return channel_name, combined
 
 # --- MAIN EXECUTION ---
 def main():
@@ -415,11 +431,9 @@ def main():
     channel_entries = load_channel_entries(CHANNEL_FILE)
 
     today_dt = datetime.datetime.now(TIMEZONE)
-    tomorrow_dt = today_dt + datetime.timedelta(days=1)
-    
-    date_str_today = today_dt.strftime("%d/%m/%Y")
-    date_str_tomorrow = tomorrow_dt.strftime("%d/%m/%Y")
-    target_dates = {date_str_today, date_str_tomorrow}
+    week_dates = [(today_dt + datetime.timedelta(days=i)).strftime("%d/%m/%Y") for i in range(7)]
+    date_str_today = week_dates[0]
+    target_dates = set(week_dates)
 
     # Preload XMLTV sources (Source 1: iptv-epg, Source 3: epgshare BR2 & BR1)
     iptv_epg_index = build_xmltv_index(fetch_xmltv_root(IPTV_EPG_URL), target_dates)
@@ -435,8 +449,7 @@ def main():
         log(f"Processing channel: {slug}")
 
         channel_name = slug
-        full_today_schedule = []
-        full_tomorrow_schedule = []
+        combined_schedule = {}
         source_used = None
 
         # Helper to look up epgshare entry across BR2 & BR1
@@ -446,7 +459,7 @@ def main():
             for idx, es_index in enumerate(epgshare_indexes):
                 if epgshare_id in es_index:
                     es_cand = es_index[epgshare_id]
-                    if es_cand["dates"].get(date_str_today) or es_cand["dates"].get(date_str_tomorrow):
+                    if any(es_cand["dates"].get(d) for d in week_dates):
                         epgshare_entry = es_cand
                         epgshare_label = f"epgshare[{idx + 1}] ({epgshare_id})"
                         break
@@ -454,34 +467,36 @@ def main():
         # Priority 1: iptv-epg.org (enriched with missing fields from epgshare)
         if iptv_id and iptv_id in iptv_epg_index:
             entry = iptv_epg_index[iptv_id]
-            t_list = entry["dates"].get(date_str_today, [])
-            tm_list = entry["dates"].get(date_str_tomorrow, [])
-            if t_list or tm_list:
+            for d in week_dates:
+                day_list = entry["dates"].get(d, [])
+                if day_list:
+                    if epgshare_entry:
+                        day_list = merge_xmltv_schedules(day_list, epgshare_entry["dates"].get(d, []))
+                    combined_schedule[d] = day_list
+            if combined_schedule:
                 channel_name = entry["channel"]
-                if epgshare_entry:
-                    t_list = merge_xmltv_schedules(t_list, epgshare_entry["dates"].get(date_str_today, []))
-                    tm_list = merge_xmltv_schedules(tm_list, epgshare_entry["dates"].get(date_str_tomorrow, []))
-                    source_used = f"iptv-epg ({iptv_id}) + {epgshare_label}"
-                else:
-                    source_used = f"iptv-epg ({iptv_id})"
-                full_today_schedule = t_list
-                full_tomorrow_schedule = tm_list
+                source_used = f"iptv-epg ({iptv_id})" + (f" + {epgshare_label}" if epgshare_entry else "")
 
-        # Priority 2: Original mi.tv source (unchanged time logic)
+        # Priority 2: Original mi.tv source (7-day week using original midnight-split logic)
         if not source_used:
-            channel_name, full_today_schedule, full_tomorrow_schedule = scrape_mitv_channel(slug)
-            if full_today_schedule or full_tomorrow_schedule:
+            channel_name, combined_schedule = scrape_mitv_week(slug, today_dt)
+            if combined_schedule:
                 source_used = "mi.tv"
 
         # Priority 3: epgshare01.online (BR2 & BR1)
         if not source_used and epgshare_entry:
             channel_name = epgshare_entry["channel"]
-            full_today_schedule = epgshare_entry["dates"].get(date_str_today, [])
-            full_tomorrow_schedule = epgshare_entry["dates"].get(date_str_tomorrow, [])
-            source_used = epgshare_label
+            for d in week_dates:
+                day_list = epgshare_entry["dates"].get(d, [])
+                if day_list:
+                    combined_schedule[d] = day_list
+            if combined_schedule:
+                source_used = epgshare_label
+
+        full_today_schedule = combined_schedule.get(date_str_today, [])
 
         if source_used:
-            log(f"  -> Source used for {slug}: {source_used} (today={len(full_today_schedule)}, tomorrow={len(full_tomorrow_schedule)})")
+            log(f"  -> Source used for {slug}: {source_used} (days={len(combined_schedule)}, today={len(full_today_schedule)})")
 
         # 1. Populate the master dictionary for the 'all-channel.json' file (Today only)
         if full_today_schedule:
@@ -490,17 +505,11 @@ def main():
                 "schedule": full_today_schedule
             }
 
-        # 2. Save the individual channel JSON files (Today + Tomorrow)
-        combined_schedule = {}
-        if full_today_schedule:
-            combined_schedule[date_str_today] = full_today_schedule
-        if full_tomorrow_schedule:
-            combined_schedule[date_str_tomorrow] = full_tomorrow_schedule
-
+        # 2. Save the individual channel JSON files (7-day week)
         if combined_schedule:
             save_json(slug, channel_name, combined_schedule)
         else:
-            log(f"Warning: No schedule found for {slug} (Today or Tomorrow)")
+            log(f"Warning: No schedule found for {slug} (7-day window)")
 
     # Save the compiled master file
     if all_channels_today:
