@@ -73,3 +73,7 @@ jobs:
             -H "Authorization: Bearer ${{ secrets.CF_API_TOKEN }}" \
             -H "Content-Type: application/json" \
             --data '{"purge_everything":true}'
+
+      - name: Trigger Netlify Build Hook
+        run: |
+          curl -fsS -X POST -d {} "https://api.netlify.com/build_hooks/6b1868810f80d3803e39e0c9"
