@@ -100,7 +100,7 @@ def parse_page(soup):
                     "start": start_time
                 }
                 if logo_url: item["logo"] = logo_url
-                if category: item["category"] = category
+                if category: item["show_category"] = category
                 if desc: item["episode"] = desc
                 
                 schedule_items.append(item)
