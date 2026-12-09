@@ -74,6 +74,15 @@ jobs:
             -H "Content-Type: application/json" \
             --data '{"purge_everything":true}'
 
-      - name: Trigger Netlify Build Hook
+      - name: Trigger Remote GitHub Actions Deploy
+        env:
+          DEPLOY_GH_TOKEN: ${{ secrets.DEPLOY_GH_TOKEN }}
+          DEPLOY_REPO: ${{ secrets.DEPLOY_REPO }}
+          DEPLOY_WORKFLOW: ${{ secrets.DEPLOY_WORKFLOW }}
         run: |
-          curl -fsS -X POST -d {} "https://api.netlify.com/build_hooks/6b1868810f80d3803e39e0c9"
+          WORKFLOW_FILE="${DEPLOY_WORKFLOW:-deploy.yml}"
+          curl -fsS -X POST "https://api.github.com/repos/${DEPLOY_REPO}/actions/workflows/${WORKFLOW_FILE}/dispatches" \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${DEPLOY_GH_TOKEN}" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            -d '{"ref":"main"}'
